@@ -1,0 +1,23 @@
+# Fallback deployment config — not actively running.
+# Switch to this if Fly.io becomes unavailable.
+services:
+  - type: web
+    name: reading-companion
+    runtime: python
+    buildCommand: pip install -e .
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: APP_PASSPHRASE
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: MW_DICTIONARY_KEY
+        sync: false
+      - key: DB_PATH
+        value: /var/data/reading_companion.db
+      - key: BOOKS_DIR
+        value: /var/data/books
+    disk:
+      name: reading-companion-data
+      mountPath: /var/data
+      sizeGB: 1
