@@ -1,6 +1,6 @@
 import os
 import shutil
-from urllib.parse import urlparse
+import uuid
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from pydantic import BaseModel
@@ -13,6 +13,22 @@ from ingestion.fetch import FetchError, download_epub
 router = APIRouter(prefix="/library", tags=["library"])
 
 
+def _safe_book_dest(books_dir: str) -> str:
+    """Return a fresh, path-traversal-safe destination path inside ``books_dir``.
+
+    The filename is a generated UUID — never user input — so it cannot carry
+    path separators or ``..``. As defense in depth we still resolve the final
+    path and confirm it is contained within ``books_dir``, so a write can never
+    escape the books volume regardless of how the name was produced.
+    """
+    dest = os.path.join(books_dir, f"{uuid.uuid4().hex}.epub")
+    books_root = os.path.realpath(books_dir)
+    resolved = os.path.realpath(dest)
+    if os.path.commonpath([books_root, resolved]) != books_root:
+        raise HTTPException(status_code=400, detail="Invalid destination path")
+    return dest
+
+
 def _ingest_saved_epub(dest: str, settings) -> dict:
     """Parse an EPUB already saved at ``dest`` and record it. Shared by both adapters.
 
@@ -22,8 +38,6 @@ def _ingest_saved_epub(dest: str, settings) -> dict:
     try:
         info = parse_epub(dest)
     except Exception as exc:
-        if os.path.exists(dest):
-            os.unlink(dest)
         raise HTTPException(status_code=400, detail=f"Failed to parse EPUB: {exc}")
 
     with get_db(settings.db_path) as conn:
@@ -53,7 +67,7 @@ async def import_epub(
     settings = request.app.state.settings
     os.makedirs(settings.books_dir, exist_ok=True)
 
-    dest = os.path.join(settings.books_dir, file.filename)
+    dest = _safe_book_dest(settings.books_dir)
     with open(dest, "wb") as fh:
         shutil.copyfileobj(file.file, fh)
 
@@ -73,14 +87,11 @@ async def import_epub_url(
     settings = request.app.state.settings
     os.makedirs(settings.books_dir, exist_ok=True)
 
-    filename = os.path.basename(urlparse(payload.url).path) or "book.epub"
-    dest = os.path.join(settings.books_dir, filename)
+    dest = _safe_book_dest(settings.books_dir)
 
     try:
         await download_epub(payload.url, dest)
     except FetchError as exc:
-        if os.path.exists(dest):
-            os.unlink(dest)
         raise HTTPException(status_code=400, detail=str(exc))
 
     return _ingest_saved_epub(dest, settings)
