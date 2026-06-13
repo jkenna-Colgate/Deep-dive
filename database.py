@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS explanations (
     selected_text TEXT NOT NULL,
     tier          TEXT NOT NULL,
     response      TEXT NOT NULL,
+    source        TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS sessions (

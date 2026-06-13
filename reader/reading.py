@@ -162,6 +162,10 @@ _PAGE_TEMPLATE = """<!doctype html>
   .explain-panel .panel-body { padding: 0.75rem 1.25rem 2rem; overflow-y: auto; flex: 1; }
   .explain-panel .panel-body p { margin: 0 0 1rem; }
   .explain-panel .synthesis-note { color: #6a6456; font-size: 0.75rem; margin-top: 1rem; }
+  .explain-panel .define-head { color: #d8d2c4; margin-bottom: 0.5rem; }
+  .explain-panel .define-head em { color: #9a9484; font-size: 0.85rem; }
+  .explain-panel .define-pron { color: #8a8473; font-size: 0.85rem; }
+  .explain-panel .define-list { margin: 0; padding-left: 1.25rem; line-height: 1.5; }
   .explain-panel .deeper { display: flex; flex-direction: column; gap: 0.75rem; }
   .explain-panel .deeper-thread { display: flex; flex-direction: column; gap: 0.6rem; }
   .explain-panel .deeper-hint { color: #6a6456; font-style: italic; font-size: 0.85rem; }
@@ -389,7 +393,11 @@ _PAGE_TEMPLATE = """<!doctype html>
             return;
           }
           this.responseText = '';
-          const endpoints = { explain: '/explain/explain', analysis: '/explain/analysis' };
+          const endpoints = {
+            define: '/explain/define',
+            explain: '/explain/explain',
+            analysis: '/explain/analysis',
+          };
           const endpoint = endpoints[tier];
           if (!endpoint) {
             this.errorText = 'This tier is coming soon.';
@@ -417,15 +425,34 @@ _PAGE_TEMPLATE = """<!doctype html>
               return;
             }
             const data = await resp.json();
-            this.responseText = data.response
-              .split(/\\n\\n+/)
-              .map(p => '<p>' + p.replace(/</g, '&lt;') + '</p>')
-              .join('');
+            if (tier === 'define') {
+              this.responseText = this.renderDefinition(data);
+            } else {
+              this.responseText = data.response
+                .split(/\\n\\n+/)
+                .map(p => '<p>' + p.replace(/</g, '&lt;') + '</p>')
+                .join('');
+            }
           } catch (e) {
             this.errorText = 'Could not load an explanation.';
           } finally {
             this.loading = false;
           }
+        },
+
+        renderDefinition(data) {
+          const esc = s => String(s).replace(/</g, '&lt;');
+          let h = '<p class="define-head"><strong>' + esc(data.word) + '</strong>';
+          if (data.part_of_speech) h += ' <em>' + esc(data.part_of_speech) + '</em>';
+          if (data.pronunciation) h += ' <span class="define-pron">\\\\' + esc(data.pronunciation) + '\\\\</span>';
+          h += '</p>';
+          if (data.definitions && data.definitions.length) {
+            h += '<ol class="define-list">' +
+              data.definitions.map(d => '<li>' + esc(d) + '</li>').join('') + '</ol>';
+          } else {
+            h += '<p>No definition found.</p>';
+          }
+          return h;
         },
 
         startDeeper() {

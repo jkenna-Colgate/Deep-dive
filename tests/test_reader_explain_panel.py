@@ -40,6 +40,11 @@ def test_reader_page_wires_analysis_endpoint(authed_client):
     assert "/explain/analysis" in html
 
 
+def test_reader_page_wires_define_endpoint(authed_client):
+    html = _page(authed_client)
+    assert "/explain/define" in html
+
+
 def test_reader_page_shows_synthesis_label(authed_client):
     html = _page(authed_client)
     # Analysis responses must be visibly labelled as the model's own synthesis.

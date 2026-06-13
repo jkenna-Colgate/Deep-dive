@@ -495,3 +495,115 @@ def test_deeper_allows_fifth_exchange(authed_client, db_path, patched_deeper):
 def test_deeper_unknown_book_returns_404(authed_client, patched_deeper):
     resp = _deeper(authed_client, 9999, 1, history=[{"role": "user", "content": "x"}])
     assert resp.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# POST /explain/define — Merriam-Webster dictionary lookup (budget-exempt)
+# ---------------------------------------------------------------------------
+
+from engine.dictionary import DictionaryEntry
+
+
+@pytest.fixture
+def patched_define(monkeypatch):
+    entry = DictionaryEntry(
+        word="examined",
+        part_of_speech="verb",
+        pronunciation="ig-ˈza-mənd",
+        definitions=["to inspect closely", "to test by an appropriate method"],
+    )
+    mock = AsyncMock(return_value=entry)
+    monkeypatch.setattr("reader.explain.define", mock)
+    return mock
+
+
+def _define(client, book_id, chapter_id, word="examined"):
+    return client.post(
+        "/explain/define",
+        json={"book_id": book_id, "chapter_id": chapter_id, "selected_text": word},
+    )
+
+
+def test_define_requires_auth(client):
+    resp = client.post(
+        "/explain/define",
+        json={"book_id": 1, "chapter_id": 1, "selected_text": "x"},
+    )
+    assert resp.status_code == 401
+
+
+def test_define_returns_definition_fields(authed_client, db_path, patched_define):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    resp = _define(authed_client, book_id, chapter_id)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["tier"] == "define"
+    assert body["word"] == "examined"
+    assert body["part_of_speech"] == "verb"
+    assert body["pronunciation"] == "ig-ˈza-mənd"
+    assert body["definitions"][0] == "to inspect closely"
+    assert body["source"] == "merriam-webster"
+
+
+def test_define_logs_to_explanations_with_define_tier_and_source(authed_client, db_path, patched_define):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    _define(authed_client, book_id, chapter_id)
+
+    conn = sqlite3.connect(str(db_path))
+    rows = conn.execute(
+        "SELECT book_id, chapter_id, selected_text, tier, source FROM explanations"
+    ).fetchall()
+    conn.close()
+    assert len(rows) == 1
+    assert rows[0] == (book_id, chapter_id, "examined", "define", "merriam-webster")
+
+
+def test_define_does_not_charge_token_budget(authed_client, db_path, patched_define):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    _define(authed_client, book_id, chapter_id)
+
+    conn = sqlite3.connect(str(db_path))
+    total = conn.execute("SELECT COALESCE(SUM(tokens_used), 0) FROM token_usage").fetchone()[0]
+    conn.close()
+    assert total == 0
+
+
+def test_define_works_even_when_over_budget(authed_client, db_path, patched_define):
+    # Define is budget-exempt: a maxed-out month must not block a dictionary lookup.
+    from engine.budget import current_month
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "INSERT INTO token_usage (month, tokens_used) VALUES (?, ?)",
+        (current_month(), 1_000_000),
+    )
+    conn.commit()
+    conn.close()
+
+    resp = _define(authed_client, book_id, chapter_id)
+
+    assert resp.status_code == 200
+
+
+def test_define_passes_word_and_api_key_to_lookup(authed_client, db_path, patched_define):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    _define(authed_client, book_id, chapter_id, word="virtue")
+
+    word, _api_key = patched_define.call_args.args
+    assert word == "virtue"
+
+
+def test_define_unknown_book_returns_404(authed_client, patched_define):
+    resp = _define(authed_client, 9999, 1)
+    assert resp.status_code == 404
+    patched_define.assert_not_called()

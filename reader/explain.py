@@ -16,6 +16,7 @@ from auth import require_session
 from database import get_db
 from engine.budget import is_over_budget, record_usage
 from engine.context import build_analysis_context, build_explain_context, extract_paragraphs
+from engine.dictionary import define
 from engine.explainer import explain, summarize_chapter
 from ingestion.epub import extract_chapter_html
 
@@ -38,6 +39,16 @@ class ExplainRequest(BaseModel):
     char_offset: int = 0
 
 
+class DefineRequest(BaseModel):
+    book_id: int
+    chapter_id: int
+    selected_text: str
+
+
+# The Define tier's provenance, logged alongside the entry and returned to the UI.
+DEFINE_SOURCE = "merriam-webster"
+
+
 class DeeperMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str
@@ -54,13 +65,8 @@ class DeeperRequest(ExplainRequest):
 MAX_EXCHANGES = 5
 
 
-def _load_and_gate(settings, body: "ExplainRequest"):
-    """Load the book and chapter, then hard-gate on the monthly budget.
-
-    Returns ``(book, chapter)``. The budget is checked here, before any tokens are
-    spent, because a call's cost can't be known in advance (this covers both the
-    explanation and any lazy summary generation that follows).
-    """
+def _load_book_chapter(settings, body):
+    """Load the book and chapter for a request, 404ing if either is missing."""
     with get_db(settings.db_path) as conn:
         book = conn.execute(
             "SELECT id, title, author, year, file_path FROM books WHERE id = ?",
@@ -74,6 +80,19 @@ def _load_and_gate(settings, body: "ExplainRequest"):
         ).fetchone()
         if chapter is None:
             raise HTTPException(status_code=404, detail="Chapter not found")
+    return book, chapter
+
+
+def _load_and_gate(settings, body: "ExplainRequest"):
+    """Load the book and chapter, then hard-gate on the monthly budget.
+
+    Returns ``(book, chapter)``. The budget is checked here, before any tokens are
+    spent, because a call's cost can't be known in advance (this covers both the
+    explanation and any lazy summary generation that follows). Define skips this
+    gate entirely — it spends no tokens.
+    """
+    book, chapter = _load_book_chapter(settings, body)
+    with get_db(settings.db_path) as conn:
         if is_over_budget(conn, settings.monthly_token_cap):
             raise HTTPException(status_code=429, detail=_BUDGET_MESSAGE)
     return book, chapter
@@ -225,4 +244,46 @@ async def go_deeper(
         "conversation_history": history,
         "thread_id": thread_id,
         "exchanges_remaining": MAX_EXCHANGES - reader_turns,
+    }
+
+
+@router.post("/define")
+async def define_word(
+    body: DefineRequest,
+    request: Request,
+    _token: str = Depends(require_session),
+):
+    """Look a single word up in Merriam-Webster.
+
+    No Anthropic call, no budget gate, no token charge — Define is a free
+    dictionary lookup. The result is still logged so the curiosity record is
+    complete (tier='define', source='merriam-webster').
+    """
+    settings = request.app.state.settings
+    # 404 on a bad book/chapter, but never gate on the token budget.
+    _book, _chapter = _load_book_chapter(settings, body)
+
+    entry = await define(body.selected_text, settings.mw_api_key)
+
+    with get_db(settings.db_path) as conn:
+        conn.execute(
+            "INSERT INTO explanations "
+            "(book_id, chapter_id, selected_text, tier, response, source) "
+            "VALUES (?, ?, ?, 'define', ?, ?)",
+            (
+                body.book_id,
+                body.chapter_id,
+                body.selected_text,
+                "; ".join(entry.definitions),
+                DEFINE_SOURCE,
+            ),
+        )
+
+    return {
+        "tier": "define",
+        "word": entry.word,
+        "part_of_speech": entry.part_of_speech,
+        "pronunciation": entry.pronunciation,
+        "definitions": entry.definitions,
+        "source": DEFINE_SOURCE,
     }
