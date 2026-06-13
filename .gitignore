@@ -10,3 +10,6 @@ venv/
 dist/
 .DS_Store
 .pytest_cache/
+.vscode/
+ralph-once.ps1
+*local-command-caveat*

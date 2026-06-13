@@ -38,10 +38,32 @@ def test_protected_route_with_valid_cookie_returns_200(authed_client):
     assert response.status_code == 200
 
 
-def test_logout_clears_session_and_cookie(authed_client):
-    authed_client.post("/auth/logout", follow_redirects=False)
-    response = authed_client.get("/")
-    assert response.status_code == 401
+def test_logout_clears_session_and_cookie(authed_client, db_path):
+    import sqlite3
+
+    # precondition: the authed_client login created exactly one session row
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 1
+    conn.close()
+
+    response = authed_client.post("/auth/logout", follow_redirects=False)
+
+    # 303 redirect to the login page
+    assert response.status_code == 303
+    assert response.headers["location"] == "/login"
+
+    # response instructs the browser to delete the cookie
+    set_cookie = response.headers.get("set-cookie", "").lower()
+    assert "session_token=" in set_cookie
+    assert "max-age=0" in set_cookie or "expires=" in set_cookie
+
+    # session row is physically removed from the DB
+    conn = sqlite3.connect(str(db_path))
+    assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
+    conn.close()
+
+    # and the now-deleted session no longer authenticates
+    assert authed_client.get("/").status_code == 401
 
 
 def test_session_token_stored_in_db(client, db_path):
