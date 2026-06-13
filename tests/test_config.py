@@ -28,6 +28,18 @@ def test_overrides_db_path(monkeypatch, tmp_path):
     assert Settings.from_env().db_path == str(tmp_path / "custom.db")
 
 
+def test_cookie_secure_defaults_false(monkeypatch):
+    monkeypatch.setenv("APP_PASSPHRASE_HASH", _HASH)
+    monkeypatch.delenv("COOKIE_SECURE", raising=False)
+    assert Settings.from_env().cookie_secure is False
+
+
+def test_cookie_secure_true_from_env(monkeypatch):
+    monkeypatch.setenv("APP_PASSPHRASE_HASH", _HASH)
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    assert Settings.from_env().cookie_secure is True
+
+
 def test_startup_fails_when_passphrase_missing(monkeypatch):
     monkeypatch.delenv("APP_PASSPHRASE_HASH", raising=False)
     from fastapi.testclient import TestClient

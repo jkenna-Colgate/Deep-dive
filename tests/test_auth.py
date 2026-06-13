@@ -54,6 +54,26 @@ def test_session_token_stored_in_db(client, db_path):
     assert len(rows[0][0]) > 0
 
 
+def test_login_cookie_not_secure_in_dev(client):
+    response = client.post(
+        "/auth/login",
+        data={"passphrase": VALID_PASSPHRASE},
+        follow_redirects=False,
+    )
+    set_cookie = response.headers.get("set-cookie", "")
+    assert "secure" not in set_cookie.lower()
+
+
+def test_login_cookie_secure_in_production(secure_client):
+    response = secure_client.post(
+        "/auth/login",
+        data={"passphrase": VALID_PASSPHRASE},
+        follow_redirects=False,
+    )
+    set_cookie = response.headers.get("set-cookie", "")
+    assert "secure" in set_cookie.lower()
+
+
 def test_login_cookie_is_httponly(client):
     response = client.post(
         "/auth/login",

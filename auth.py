@@ -74,6 +74,7 @@ async def login(
         value=token,
         httponly=True,
         samesite="lax",
+        secure=settings.cookie_secure,
         max_age=365 * 24 * 3600,
     )
     return redirect

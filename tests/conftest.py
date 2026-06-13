@@ -26,6 +26,17 @@ def client(settings_env):
 
 
 @pytest.fixture
+def secure_client(db_path, monkeypatch):
+    monkeypatch.setenv("APP_PASSPHRASE_HASH", _HASH)
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    monkeypatch.setenv("BOOKS_DIR", str(db_path.parent / "books"))
+    monkeypatch.setenv("COOKIE_SECURE", "true")
+    from main import app
+    with TestClient(app, raise_server_exceptions=True) as c:
+        yield c
+
+
+@pytest.fixture
 def authed_client(client):
     client.post("/auth/login", data={"passphrase": VALID_PASSPHRASE})
     return client

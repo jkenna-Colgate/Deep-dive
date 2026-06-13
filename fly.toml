@@ -5,6 +5,10 @@ primary_region = "ewr"
 
 [env]
 PORT = "8000"
+DB_PATH = "/app/data/reading_companion.db"
+BOOKS_DIR = "/app/data/books"
+COOKIE_SECURE = "true"
+MONTHLY_TOKEN_CAP = "1000000"
 
 [mounts]
 source = "reading_companion_data"

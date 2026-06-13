@@ -10,6 +10,7 @@ class Settings:
     anthropic_api_key: str = ""
     mw_api_key: str = ""
     monthly_token_cap: int = 1_000_000
+    cookie_secure: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -23,4 +24,6 @@ class Settings:
             anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
             mw_api_key=os.environ.get("MW_DICTIONARY_KEY", ""),
             monthly_token_cap=int(os.environ.get("MONTHLY_TOKEN_CAP", "1000000")),
+            cookie_secure=os.environ.get("COOKIE_SECURE", "").strip().lower()
+            in ("1", "true", "yes", "on"),
         )
