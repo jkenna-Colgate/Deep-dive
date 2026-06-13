@@ -6,6 +6,7 @@ from auth import router as auth_router, require_session
 from reader.library import router as library_router
 from reader.reading import router as reading_router
 from reader.explain import router as explain_router
+from reader.pwa import router as pwa_router
 
 
 @asynccontextmanager
@@ -21,6 +22,7 @@ app.include_router(auth_router)
 app.include_router(library_router)
 app.include_router(reading_router)
 app.include_router(explain_router)
+app.include_router(pwa_router)
 
 
 @app.get("/health")
