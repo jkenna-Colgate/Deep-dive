@@ -162,6 +162,24 @@ _PAGE_TEMPLATE = """<!doctype html>
   .explain-panel .panel-body { padding: 0.75rem 1.25rem 2rem; overflow-y: auto; flex: 1; }
   .explain-panel .panel-body p { margin: 0 0 1rem; }
   .explain-panel .synthesis-note { color: #6a6456; font-size: 0.75rem; margin-top: 1rem; }
+  .explain-panel .deeper { display: flex; flex-direction: column; gap: 0.75rem; }
+  .explain-panel .deeper-thread { display: flex; flex-direction: column; gap: 0.6rem; }
+  .explain-panel .deeper-hint { color: #6a6456; font-style: italic; font-size: 0.85rem; }
+  .explain-panel .deeper-msg {
+    padding: 0.6rem 0.8rem; border-radius: 8px; font-size: 0.9rem; white-space: pre-wrap;
+  }
+  .explain-panel .deeper-msg.user { background: #1c1c1c; color: #cfc9be; align-self: flex-end; max-width: 85%; }
+  .explain-panel .deeper-msg.assistant { background: #161616; color: #c9c2b4; border-left: 2px solid #6a6456; }
+  .explain-panel .deeper-compose { display: flex; gap: 0.5rem; align-items: flex-end; }
+  .explain-panel .deeper-compose textarea {
+    flex: 1; resize: vertical; background: #0d0d0d; color: #cfc9be;
+    border: 1px solid #2a2a2a; border-radius: 4px; padding: 0.5rem; font: inherit; font-size: 0.85rem;
+  }
+  .explain-panel .deeper-compose button {
+    background: #2e2a22; color: #e6ddca; border: 1px solid #6a6456;
+    padding: 0.45rem 0.9rem; border-radius: 4px; cursor: pointer; font-size: 0.85rem;
+  }
+  .explain-panel .deeper-capped { color: #8a8478; font-size: 0.85rem; font-style: italic; }
   .selection-fab {
     position: fixed; z-index: 40; transform: translate(-50%, -120%);
     background: #2e2a22; color: #e6ddca; border: 1px solid #6a6456;
@@ -229,10 +247,33 @@ _PAGE_TEMPLATE = """<!doctype html>
         </template>
       </div>
       <div class="panel-body">
-        <p x-show="loading">&hellip;</p>
-        <p x-show="errorText" x-text="errorText" style="color:#c98a8a"></p>
-        <div x-show="!loading &amp;&amp; responseText" x-html="responseText"></div>
-        <p class="synthesis-note" x-show="!loading &amp;&amp; responseText &amp;&amp; currentTier === 'analysis'">The model&rsquo;s own reading &mdash; not cited scholarship.</p>
+        <template x-if="currentTier !== 'deeper'">
+          <div>
+            <p x-show="loading">&hellip;</p>
+            <p x-show="errorText" x-text="errorText" style="color:#c98a8a"></p>
+            <div x-show="!loading &amp;&amp; responseText" x-html="responseText"></div>
+            <p class="synthesis-note" x-show="!loading &amp;&amp; responseText &amp;&amp; currentTier === 'analysis'">The model&rsquo;s own reading &mdash; not cited scholarship.</p>
+          </div>
+        </template>
+        <template x-if="currentTier === 'deeper'">
+          <div class="deeper">
+            <div class="deeper-thread">
+              <template x-for="(m, i) in deeperHistory" :key="i">
+                <div class="deeper-msg" :class="m.role" x-text="m.content"></div>
+              </template>
+              <p x-show="deeperBusy">&hellip;</p>
+              <p x-show="!deeperHistory.length &amp;&amp; !deeperBusy" class="deeper-hint">Ask a follow-up to go deeper on this passage.</p>
+            </div>
+            <p x-show="errorText" x-text="errorText" style="color:#c98a8a"></p>
+            <p class="synthesis-note" x-show="deeperHistory.length">The model&rsquo;s own reading &mdash; not cited scholarship.</p>
+            <div class="deeper-compose" x-show="deeperRemaining &gt; 0">
+              <textarea x-model="deeperInput" rows="2" placeholder="Ask a follow-up&hellip;"
+                        @keydown.enter.prevent="sendDeeper()" :disabled="deeperBusy"></textarea>
+              <button @click="sendDeeper()" :disabled="deeperBusy">Send</button>
+            </div>
+            <p class="deeper-capped" x-show="deeperRemaining &lt;= 0">Continue this thread independently.</p>
+          </div>
+        </template>
       </div>
     </aside>
   </div>
@@ -281,6 +322,13 @@ _PAGE_TEMPLATE = """<!doctype html>
         loading: false,
         responseText: '',
         errorText: '',
+
+        // Go Deeper conversation state
+        deeperHistory: [],
+        deeperInput: '',
+        deeperThreadId: null,
+        deeperRemaining: 5,
+        deeperBusy: false,
 
         get selectionLabel() {
           const words = this.selectionText.trim().split(/\\s+/).filter(Boolean);
@@ -336,6 +384,10 @@ _PAGE_TEMPLATE = """<!doctype html>
         async runTier(tier) {
           this.currentTier = tier;
           this.errorText = '';
+          if (tier === 'deeper') {
+            this.startDeeper();
+            return;
+          }
           this.responseText = '';
           const endpoints = { explain: '/explain/explain', analysis: '/explain/analysis' };
           const endpoint = endpoints[tier];
@@ -373,6 +425,57 @@ _PAGE_TEMPLATE = """<!doctype html>
             this.errorText = 'Could not load an explanation.';
           } finally {
             this.loading = false;
+          }
+        },
+
+        startDeeper() {
+          // A fresh rabbit hole each time Go Deeper opens for this selection.
+          this.deeperHistory = [];
+          this.deeperThreadId = null;
+          this.deeperRemaining = 5;
+          this.deeperInput = '';
+          this.errorText = '';
+        },
+
+        async sendDeeper() {
+          const q = this.deeperInput.trim();
+          if (!q || this.deeperBusy || this.deeperRemaining <= 0) return;
+          // Optimistically show the reader's question while the reply loads.
+          const history = this.deeperHistory.concat([{ role: 'user', content: q }]);
+          this.deeperHistory = history;
+          this.deeperInput = '';
+          this.deeperBusy = true;
+          this.errorText = '';
+          try {
+            const resp = await fetch('/explain/deeper', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                book_id: BOOK_ID,
+                chapter_id: CHAPTER_ID,
+                selected_text: this.selectionText,
+                char_offset: 0,
+                conversation_history: history,
+                thread_id: this.deeperThreadId,
+              }),
+            });
+            if (resp.status === 429) {
+              const body = await resp.json();
+              this.errorText = body.detail || 'Monthly budget reached.';
+              return;
+            }
+            if (!resp.ok) {
+              this.errorText = 'Could not continue the conversation.';
+              return;
+            }
+            const data = await resp.json();
+            this.deeperHistory = data.conversation_history;
+            this.deeperThreadId = data.thread_id;
+            this.deeperRemaining = data.exchanges_remaining;
+          } catch (e) {
+            this.errorText = 'Could not continue the conversation.';
+          } finally {
+            this.deeperBusy = false;
           }
         },
 

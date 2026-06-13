@@ -88,6 +88,30 @@ def test_explain_targets_the_configured_model(captured_create):
     assert captured_create.call_args.kwargs["model"] == explainer.MODEL
 
 
+def test_deeper_sends_conversation_history_verbatim(captured_create):
+    history = [
+        {"role": "user", "content": "Why does Socrates accept the verdict?"},
+        {"role": "assistant", "content": "Because he holds principle above life."},
+        {"role": "user", "content": "Is that consistent with his earlier defence?"},
+    ]
+
+    asyncio.run(explainer.explain("deeper", CW.selection, CW, history))
+
+    # Deeper is a real dialogue: the history (ending in the reader's question) is
+    # the message list as-is — no selection-anchored user turn is appended.
+    assert captured_create.call_args.kwargs["messages"] == history
+
+
+def test_deeper_anchors_selection_in_system_prompt(captured_create):
+    history = [{"role": "user", "content": "Tell me more."}]
+
+    asyncio.run(explainer.explain("deeper", CW.selection, CW, history))
+
+    # With pure-dialogue messages, the highlighted passage rides in the system
+    # prompt so the model stays anchored to what the reader selected.
+    assert "the unexamined life" in captured_create.call_args.kwargs["system"]
+
+
 def test_summarize_chapter_returns_summary_and_token_count(captured_create):
     captured_create.return_value = _fake_response(
         text="The chapter recounts Socrates' defence.",

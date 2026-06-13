@@ -84,6 +84,12 @@ def _system_prompt(tier: Tier, cw: ContextWindow) -> str:
     ]
     if cw.chapter_summary:
         lines.append(f"Chapter summary for reference:\n{cw.chapter_summary}")
+    if tier == "deeper":
+        # The deeper dialogue carries pure user/assistant turns, so the anchoring
+        # passage rides in the system prompt instead of the message list.
+        lines.append(f"The reader highlighted this passage:\n{cw.selection}")
+        if cw.context_text:
+            lines.append(f"Its surrounding text:\n{cw.context_text}")
     return "\n\n".join(lines)
 
 
@@ -102,9 +108,13 @@ async def explain(
 ) -> tuple[str, int]:
     """Run one model call for a tier; return ``(response_text, tokens_used)``."""
     messages: list[dict] = list(conversation_history or [])
-    messages.append(
-        {"role": "user", "content": _user_message(selection, context_window)}
-    )
+    # Deeper is a multi-turn dialogue whose history already ends with the reader's
+    # latest question; every other tier is single-shot and anchors on a freshly
+    # built selection message. (An empty deeper history falls back to anchoring.)
+    if tier != "deeper" or not messages:
+        messages.append(
+            {"role": "user", "content": _user_message(selection, context_window)}
+        )
 
     response = await _client().messages.create(
         model=MODEL,

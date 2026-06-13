@@ -44,3 +44,21 @@ def test_reader_page_shows_synthesis_label(authed_client):
     html = _page(authed_client)
     # Analysis responses must be visibly labelled as the model's own synthesis.
     assert "not cited scholarship" in html.lower()
+
+
+def test_reader_page_wires_deeper_endpoint(authed_client):
+    html = _page(authed_client)
+    assert "/explain/deeper" in html
+
+
+def test_reader_page_has_conversation_input(authed_client):
+    html = _page(authed_client)
+    # Go Deeper turns a tier into a chat thread with a follow-up text input.
+    assert "deeperInput" in html
+    assert "sendDeeper" in html
+
+
+def test_reader_page_has_continue_independently_message(authed_client):
+    html = _page(authed_client)
+    # After the 5-exchange cap, the input is replaced with this guidance.
+    assert "Continue this thread independently" in html

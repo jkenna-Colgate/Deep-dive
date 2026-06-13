@@ -6,6 +6,9 @@ then log the answer and charge the budget. The reader layer is allowed to import
 ingestion and engine; the engine never imports back.
 """
 
+import json
+from typing import Literal, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
@@ -33,6 +36,22 @@ class ExplainRequest(BaseModel):
     chapter_id: int
     selected_text: str
     char_offset: int = 0
+
+
+class DeeperMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str
+
+
+class DeeperRequest(ExplainRequest):
+    # Full dialogue so far, ending with the reader's newest question.
+    conversation_history: list[DeeperMessage] = []
+    # Identifies the explanations row to append to; absent on the first exchange.
+    thread_id: Optional[int] = None
+
+
+# Soft cap on rabbit-hole depth (PRD US22): five reader questions per thread.
+MAX_EXCHANGES = 5
 
 
 def _load_and_gate(settings, body: "ExplainRequest"):
@@ -141,4 +160,69 @@ async def analyze_passage(
         "tier": "analysis",
         "response": response_text,
         "synthesis_label": SYNTHESIS_LABEL,
+    }
+
+
+def _log_deeper_thread(settings, body: "DeeperRequest", history: list[dict], tokens: int) -> int:
+    """Charge the budget and persist the full thread; return its explanations id.
+
+    The whole conversation is stored as a JSON array in a single ``deeper`` row.
+    First exchange inserts the row; later exchanges update it in place.
+    """
+    history_json = json.dumps(history)
+    with get_db(settings.db_path) as conn:
+        record_usage(conn, tokens)
+        if body.thread_id is not None:
+            conn.execute(
+                "UPDATE explanations SET response = ? WHERE id = ? AND tier = 'deeper'",
+                (history_json, body.thread_id),
+            )
+            return body.thread_id
+        cur = conn.execute(
+            "INSERT INTO explanations (book_id, chapter_id, selected_text, tier, response) "
+            "VALUES (?, ?, ?, 'deeper', ?)",
+            (body.book_id, body.chapter_id, body.selected_text, history_json),
+        )
+        return cur.lastrowid
+
+
+@router.post("/deeper")
+async def go_deeper(
+    body: DeeperRequest,
+    request: Request,
+    _token: str = Depends(require_session),
+):
+    settings = request.app.state.settings
+    book, chapter = _load_and_gate(settings, body)
+
+    # Soft cap: the incoming history already includes the reader's newest question.
+    reader_turns = sum(1 for m in body.conversation_history if m.role == "user")
+    if reader_turns > MAX_EXCHANGES:
+        raise HTTPException(
+            status_code=409,
+            detail="This thread has reached its depth. Continue it independently.",
+        )
+
+    chapter_html = extract_chapter_html(book["file_path"], chapter["spine_id"])
+    summary, summary_tokens = await _get_or_create_summary(
+        settings, body.chapter_id, chapter_html, book
+    )
+    context_window = build_analysis_context(
+        chapter_html, body.selected_text, book, summary
+    )
+
+    history = [m.model_dump() for m in body.conversation_history]
+    response_text, tokens = await explain(
+        "deeper", body.selected_text, context_window, history
+    )
+    history = history + [{"role": "assistant", "content": response_text}]
+
+    thread_id = _log_deeper_thread(settings, body, history, summary_tokens + tokens)
+
+    return {
+        "tier": "deeper",
+        "response": response_text,
+        "conversation_history": history,
+        "thread_id": thread_id,
+        "exchanges_remaining": MAX_EXCHANGES - reader_turns,
     }
