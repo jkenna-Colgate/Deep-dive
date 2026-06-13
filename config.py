@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Settings:
-    app_passphrase: str
+    passphrase_hash: str
     db_path: str = "data/reading_companion.db"
     books_dir: str = "data/books"
     anthropic_api_key: str = ""
@@ -13,11 +13,11 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        passphrase = os.environ.get("APP_PASSPHRASE", "").strip()
-        if not passphrase:
-            raise ValueError("APP_PASSPHRASE environment variable is required")
+        passphrase_hash = os.environ.get("APP_PASSPHRASE_HASH", "").strip()
+        if not passphrase_hash:
+            raise ValueError("APP_PASSPHRASE_HASH environment variable is required")
         return cls(
-            app_passphrase=passphrase,
+            passphrase_hash=passphrase_hash,
             db_path=os.environ.get("DB_PATH", "data/reading_companion.db"),
             books_dir=os.environ.get("BOOKS_DIR", "data/books"),
             anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
