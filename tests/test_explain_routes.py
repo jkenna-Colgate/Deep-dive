@@ -1,0 +1,167 @@
+import sqlite3
+from unittest.mock import AsyncMock
+
+import pytest
+
+from tests.test_library_routes import make_epub_bytes
+
+
+def _import_book(client):
+    epub = make_epub_bytes(
+        title="Apology",
+        author="Plato",
+        year="399",
+        chapters=[
+            ("Chapter One", "<p>Socrates argued that the unexamined life is not worth living.</p>"),
+        ],
+    )
+    resp = client.post(
+        "/library/import",
+        files={"file": ("apology.epub", epub, "application/epub+zip")},
+    )
+    return resp.json()["book_id"]
+
+
+def _first_chapter_id(db_path, book_id):
+    conn = sqlite3.connect(str(db_path))
+    (chapter_id,) = conn.execute(
+        "SELECT id FROM chapters WHERE book_id = ? ORDER BY idx LIMIT 1", (book_id,)
+    ).fetchone()
+    conn.close()
+    return chapter_id
+
+
+@pytest.fixture
+def patched_explain(monkeypatch):
+    mock = AsyncMock(return_value=("The unexamined life means living without reflection.", 1500))
+    monkeypatch.setattr("reader.explain.explain", mock)
+    return mock
+
+
+def test_explain_requires_auth(client):
+    resp = client.post(
+        "/explain/explain",
+        json={"book_id": 1, "chapter_id": 1, "selected_text": "x", "char_offset": 0},
+    )
+    assert resp.status_code == 401
+
+
+def test_explain_returns_response_text(authed_client, db_path, patched_explain):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    resp = authed_client.post(
+        "/explain/explain",
+        json={
+            "book_id": book_id,
+            "chapter_id": chapter_id,
+            "selected_text": "the unexamined life",
+            "char_offset": 0,
+        },
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["tier"] == "explain"
+    assert body["response"] == "The unexamined life means living without reflection."
+
+
+def test_explain_logs_to_explanations(authed_client, db_path, patched_explain):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    authed_client.post(
+        "/explain/explain",
+        json={
+            "book_id": book_id,
+            "chapter_id": chapter_id,
+            "selected_text": "the unexamined life",
+            "char_offset": 0,
+        },
+    )
+
+    conn = sqlite3.connect(str(db_path))
+    rows = conn.execute(
+        "SELECT tier, selected_text, response FROM explanations"
+    ).fetchall()
+    conn.close()
+    assert len(rows) == 1
+    assert rows[0][0] == "explain"
+    assert rows[0][1] == "the unexamined life"
+
+
+def test_explain_increments_token_usage(authed_client, db_path, patched_explain):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    authed_client.post(
+        "/explain/explain",
+        json={
+            "book_id": book_id,
+            "chapter_id": chapter_id,
+            "selected_text": "the unexamined life",
+            "char_offset": 0,
+        },
+    )
+
+    conn = sqlite3.connect(str(db_path))
+    total = conn.execute("SELECT SUM(tokens_used) FROM token_usage").fetchone()[0]
+    conn.close()
+    assert total == 1500
+
+
+def test_explain_passes_assembled_context_to_engine(authed_client, db_path, patched_explain):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    authed_client.post(
+        "/explain/explain",
+        json={
+            "book_id": book_id,
+            "chapter_id": chapter_id,
+            "selected_text": "the unexamined life",
+            "char_offset": 0,
+        },
+    )
+
+    tier, selection, context_window = patched_explain.call_args.args
+    assert tier == "explain"
+    assert selection == "the unexamined life"
+    assert context_window.title == "Apology"
+    assert "unexamined life is not worth living" in context_window.context_text
+
+
+def test_explain_blocks_when_over_budget(authed_client, db_path, patched_explain):
+    book_id = _import_book(authed_client)
+    chapter_id = _first_chapter_id(db_path, book_id)
+
+    # Drive the current month to the cap (default 1,000,000).
+    from engine.budget import current_month
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "INSERT INTO token_usage (month, tokens_used) VALUES (?, ?)",
+        (current_month(), 1_000_000),
+    )
+    conn.commit()
+    conn.close()
+
+    resp = authed_client.post(
+        "/explain/explain",
+        json={
+            "book_id": book_id,
+            "chapter_id": chapter_id,
+            "selected_text": "the unexamined life",
+            "char_offset": 0,
+        },
+    )
+
+    assert resp.status_code == 429
+    patched_explain.assert_not_called()
+
+
+def test_explain_unknown_book_returns_404(authed_client, patched_explain):
+    resp = authed_client.post(
+        "/explain/explain",
+        json={"book_id": 9999, "chapter_id": 1, "selected_text": "x", "char_offset": 0},
+    )
+    assert resp.status_code == 404

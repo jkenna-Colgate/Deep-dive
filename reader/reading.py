@@ -137,10 +137,43 @@ _PAGE_TEMPLATE = """<!doctype html>
     font-weight: normal; color: #e6ddca; margin: 1.5rem 0 1rem; line-height: 1.3;
   }
   .reading .content p { margin: 0 0 1.1rem; text-align: justify; hyphens: auto; }
-  .panel-placeholder { flex: 0 0 38%; border-left: 1px solid #1c1c1c; }
+  .explain-panel {
+    flex: 0 0 38%; border-left: 1px solid #1c1c1c; background: #111;
+    display: flex; flex-direction: column; max-height: 100vh; position: sticky; top: 0;
+  }
+  .explain-panel .panel-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 1rem 1.25rem; border-bottom: 1px solid #1c1c1c;
+  }
+  .explain-panel .panel-head h2 { font-size: 0.95rem; color: #e6ddca; font-weight: normal; }
+  .explain-panel .panel-close {
+    background: none; border: none; color: #8a8478; font-size: 1.3rem; cursor: pointer;
+  }
+  .explain-panel .selection-echo {
+    margin: 0 1.25rem; padding: 0.75rem; background: #161616; border-left: 2px solid #6a6456;
+    color: #b3ada0; font-style: italic; font-size: 0.9rem; max-height: 6rem; overflow-y: auto;
+  }
+  .explain-panel .tiers { display: flex; gap: 0.4rem; padding: 1rem 1.25rem 0.5rem; flex-wrap: wrap; }
+  .explain-panel .tiers button {
+    background: #1c1c1c; color: #b3ada0; border: 1px solid #2a2a2a;
+    padding: 0.35rem 0.7rem; border-radius: 4px; cursor: pointer; font-size: 0.8rem;
+  }
+  .explain-panel .tiers button.active { background: #2e2a22; color: #e6ddca; border-color: #6a6456; }
+  .explain-panel .panel-body { padding: 0.75rem 1.25rem 2rem; overflow-y: auto; flex: 1; }
+  .explain-panel .panel-body p { margin: 0 0 1rem; }
+  .explain-panel .synthesis-note { color: #6a6456; font-size: 0.75rem; margin-top: 1rem; }
+  .selection-fab {
+    position: fixed; z-index: 40; transform: translate(-50%, -120%);
+    background: #2e2a22; color: #e6ddca; border: 1px solid #6a6456;
+    padding: 0.4rem 0.9rem; border-radius: 18px; cursor: pointer; font-size: 0.85rem;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.6);
+  }
   @media (orientation: portrait), (max-width: 820px) {
-    .panel-placeholder { display: none; }
     .reading { flex-basis: 100%; }
+    .explain-panel {
+      position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 35;
+      flex-basis: auto; max-height: 70vh; border-left: none; border-top: 1px solid #1c1c1c;
+    }
   }
   .chapter-nav {
     display: flex; justify-content: space-between; gap: 1rem; margin-top: 3rem;
@@ -183,8 +216,29 @@ _PAGE_TEMPLATE = """<!doctype html>
       <article class="content">__CHAPTER_HTML__</article>
       <nav class="chapter-nav">__PREV____NEXT__</nav>
     </main>
-    <aside class="panel-placeholder"></aside>
+
+    <aside class="explain-panel" x-show="panelOpen" x-cloak>
+      <div class="panel-head">
+        <h2 x-text="selectionLabel + ' &amp; more'">Explain</h2>
+        <button class="panel-close" @click="closePanel()" aria-label="Close">&times;</button>
+      </div>
+      <div class="selection-echo" x-text="selectionText"></div>
+      <div class="tiers">
+        <template x-for="t in tiers" :key="t.id">
+          <button :class="{ active: currentTier === t.id }" @click="runTier(t.id)" x-text="t.label"></button>
+        </template>
+      </div>
+      <div class="panel-body">
+        <p x-show="loading">&hellip;</p>
+        <p x-show="errorText" x-text="errorText" style="color:#c98a8a"></p>
+        <div x-show="!loading &amp;&amp; responseText" x-html="responseText"></div>
+      </div>
+    </aside>
   </div>
+
+  <button class="selection-fab" x-show="selectionActive" x-cloak
+          :style="`left:${fabX}px; top:${fabY}px`"
+          x-text="selectionLabel" @click="openPanel()"></button>
 
   <div class="scrim" x-show="tocOpen" @click="tocOpen=false" x-cloak></div>
   <nav class="toc" x-show="tocOpen" x-cloak>
@@ -210,6 +264,28 @@ _PAGE_TEMPLATE = """<!doctype html>
         brightness: Number(localStorage.getItem('rc-brightness')) || 100,
         _saveTimer: null,
 
+        // Explain panel state
+        selectionText: '',
+        selectionActive: false,
+        fabX: 0,
+        fabY: 0,
+        panelOpen: false,
+        currentTier: 'explain',
+        tiers: [
+          { id: 'define', label: 'Define' },
+          { id: 'explain', label: 'Explain' },
+          { id: 'analysis', label: 'Analysis' },
+          { id: 'deeper', label: 'Go Deeper' },
+        ],
+        loading: false,
+        responseText: '',
+        errorText: '',
+
+        get selectionLabel() {
+          const words = this.selectionText.trim().split(/\\s+/).filter(Boolean);
+          return words.length === 1 ? 'Define' : 'Explain';
+        },
+
         init() {
           this.$watch('fontSize', v => {
             localStorage.setItem('rc-font-size', v);
@@ -225,6 +301,76 @@ _PAGE_TEMPLATE = """<!doctype html>
             });
           }
           window.addEventListener('scroll', () => this.queueSave(), { passive: true });
+          document.addEventListener('selectionchange', () => this.onSelection());
+        },
+
+        onSelection() {
+          const sel = window.getSelection();
+          const text = sel ? sel.toString().trim() : '';
+          // Only offer the action for selections inside the reading column.
+          const inReading = sel && sel.rangeCount > 0 &&
+            document.querySelector('.reading').contains(sel.anchorNode);
+          if (!text || !inReading) {
+            this.selectionActive = false;
+            return;
+          }
+          const rect = sel.getRangeAt(0).getBoundingClientRect();
+          this.fabX = rect.left + rect.width / 2;
+          this.fabY = rect.top;
+          this.selectionText = text;
+          this.selectionActive = true;
+        },
+
+        openPanel() {
+          this.panelOpen = true;
+          this.selectionActive = false;
+          // Smart default: a single word defaults to Define, a passage to Explain.
+          this.runTier(this.selectionLabel === 'Define' ? 'define' : 'explain');
+        },
+
+        closePanel() {
+          this.panelOpen = false;
+        },
+
+        async runTier(tier) {
+          this.currentTier = tier;
+          this.errorText = '';
+          this.responseText = '';
+          if (tier !== 'explain') {
+            this.errorText = 'This tier is coming soon.';
+            return;
+          }
+          this.loading = true;
+          try {
+            const resp = await fetch('/explain/explain', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                book_id: BOOK_ID,
+                chapter_id: CHAPTER_ID,
+                selected_text: this.selectionText,
+                char_offset: 0,
+              }),
+            });
+            if (resp.status === 429) {
+              const body = await resp.json();
+              this.errorText = body.detail || 'Monthly budget reached.';
+              return;
+            }
+            if (!resp.ok) {
+              this.errorText = 'Could not load an explanation.';
+              return;
+            }
+            const data = await resp.json();
+            this.responseText = data.response
+              .split(/\\n\\n+/)
+              .map(p => '<p>' + p.replace(/</g, '&lt;') + '</p>')
+              .join('');
+          } catch (e) {
+            this.errorText = 'Could not load an explanation.';
+          } finally {
+            this.loading = false;
+          }
         },
 
         queueSave() {

@@ -1,0 +1,35 @@
+from tests.test_reader_routes import _import_book
+
+
+def _page(authed_client):
+    book_id = _import_book(
+        authed_client,
+        chapters=[("Book I", "<p>The unexamined life is not worth living.</p>")],
+    )
+    return authed_client.get(f"/read/{book_id}/0").text
+
+
+def test_reader_page_has_floating_selection_button(authed_client):
+    html = _page(authed_client)
+    # Floating action button, shown on selection, with a dynamic label.
+    assert 'class="selection-fab"' in html
+    assert "selectionLabel" in html
+
+
+def test_floating_button_label_distinguishes_word_from_passage(authed_client):
+    html = _page(authed_client)
+    # Single word -> "Define"; sentence or more -> "Explain".
+    assert "'Define'" in html
+    assert "'Explain'" in html
+
+
+def test_reader_page_has_explain_panel_with_all_tiers(authed_client):
+    html = _page(authed_client)
+    assert 'class="explain-panel"' in html
+    for label in ("Define", "Explain", "Analysis", "Go Deeper"):
+        assert label in html
+
+
+def test_reader_page_posts_to_explain_endpoint(authed_client):
+    html = _page(authed_client)
+    assert "/explain/explain" in html
