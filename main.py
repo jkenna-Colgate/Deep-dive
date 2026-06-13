@@ -4,6 +4,7 @@ from config import Settings
 from database import init_db
 from auth import router as auth_router, require_session
 from reader.library import router as library_router
+from reader.reading import router as reading_router
 
 
 @asynccontextmanager
@@ -17,6 +18,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Reading Companion", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(library_router)
+app.include_router(reading_router)
 
 
 @app.get("/health")

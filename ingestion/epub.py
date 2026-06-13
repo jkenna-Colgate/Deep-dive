@@ -48,3 +48,25 @@ def parse_epub(epub_path: str) -> BookInfo:
         chapters.append(ChapterInfo(idx=idx, spine_id=spine_id, title=chapter_title))
 
     return BookInfo(title=title, author=author, year=year, chapters=chapters)
+
+
+def extract_chapter_html(epub_path: str, spine_id: str) -> str:
+    """Return the cleaned inner-body HTML for a single chapter.
+
+    The chapter is located by its spine id (as stored at ingestion time).
+    Scripts and styles are stripped; the remaining body markup is returned
+    as a plain HTML fragment suitable for embedding in the reader layout.
+    """
+    book = epub.read_epub(epub_path, options={"ignore_ncx": True})
+    item = book.get_item_with_id(spine_id)
+    if item is None:
+        raise KeyError(f"No chapter with spine id {spine_id!r}")
+
+    soup = BeautifulSoup(item.get_content(), "html.parser")
+    for tag in soup(["script", "style"]):
+        tag.decompose()
+
+    body = soup.body
+    if body is None:
+        return soup.decode_contents().strip()
+    return body.decode_contents().strip()
