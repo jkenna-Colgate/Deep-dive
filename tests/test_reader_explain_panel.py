@@ -33,3 +33,14 @@ def test_reader_page_has_explain_panel_with_all_tiers(authed_client):
 def test_reader_page_posts_to_explain_endpoint(authed_client):
     html = _page(authed_client)
     assert "/explain/explain" in html
+
+
+def test_reader_page_wires_analysis_endpoint(authed_client):
+    html = _page(authed_client)
+    assert "/explain/analysis" in html
+
+
+def test_reader_page_shows_synthesis_label(authed_client):
+    html = _page(authed_client)
+    # Analysis responses must be visibly labelled as the model's own synthesis.
+    assert "not cited scholarship" in html.lower()

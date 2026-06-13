@@ -1,4 +1,4 @@
-from engine.context import build_explain_context
+from engine.context import build_analysis_context, build_explain_context
 
 
 CHAPTER_HTML = "".join(f"<p>Paragraph number {i}.</p>" for i in range(10))
@@ -32,3 +32,16 @@ def test_explain_context_clamps_window_at_chapter_start():
     assert "Paragraph number 0." in cw.context_text
     assert "Paragraph number 3." in cw.context_text
     assert "Paragraph number 4." not in cw.context_text
+
+
+def test_analysis_context_carries_summary_and_metadata():
+    cw = build_analysis_context(
+        CHAPTER_HTML, "Paragraph number 5.", BOOK, "A summary of the chapter."
+    )
+
+    # Same surrounding-paragraph window as Explain...
+    assert "Paragraph number 5." in cw.context_text
+    assert "Paragraph number 2." in cw.context_text
+    # ...plus book metadata and the (lazily cached) chapter summary.
+    assert cw.title == "Meditations"
+    assert cw.chapter_summary == "A summary of the chapter."

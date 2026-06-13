@@ -69,3 +69,17 @@ def build_explain_context(
         year=book["year"],
         chapter_summary=summary,
     )
+
+
+def build_analysis_context(
+    chapter_html: str,
+    selected_text: str,
+    book,
+    summary: str,
+) -> ContextWindow:
+    """Assemble the Analysis-tier context window.
+
+    Per the PRD this is the Explain window (containing paragraph plus a few on
+    each side) enriched with book metadata and the lazily-cached chapter summary.
+    """
+    return build_explain_context(chapter_html, selected_text, book, summary=summary)

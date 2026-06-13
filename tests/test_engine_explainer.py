@@ -86,3 +86,39 @@ def test_explain_targets_the_configured_model(captured_create):
     asyncio.run(explainer.explain("explain", CW.selection, CW))
 
     assert captured_create.call_args.kwargs["model"] == explainer.MODEL
+
+
+def test_summarize_chapter_returns_summary_and_token_count(captured_create):
+    captured_create.return_value = _fake_response(
+        text="The chapter recounts Socrates' defence.",
+        usage=_fake_usage(input_tokens=300, output_tokens=60),
+    )
+
+    summary, tokens = asyncio.run(
+        explainer.summarize_chapter(
+            "Socrates argued that the unexamined life is not worth living.",
+            "Apology",
+            "Plato",
+            "399",
+        )
+    )
+
+    assert summary == "The chapter recounts Socrates' defence."
+    assert tokens == 360
+
+
+def test_summarize_chapter_sends_full_chapter_text_to_model(captured_create):
+    asyncio.run(
+        explainer.summarize_chapter(
+            "The full chapter text goes here.", "Apology", "Plato", "399"
+        )
+    )
+
+    kwargs = captured_create.call_args.kwargs
+    sent = " ".join(
+        m["content"] if isinstance(m["content"], str) else str(m["content"])
+        for m in kwargs["messages"]
+    )
+    assert "The full chapter text goes here." in sent
+    # book metadata travels in the system prompt
+    assert "Apology" in kwargs["system"]

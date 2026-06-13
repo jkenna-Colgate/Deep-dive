@@ -232,6 +232,7 @@ _PAGE_TEMPLATE = """<!doctype html>
         <p x-show="loading">&hellip;</p>
         <p x-show="errorText" x-text="errorText" style="color:#c98a8a"></p>
         <div x-show="!loading &amp;&amp; responseText" x-html="responseText"></div>
+        <p class="synthesis-note" x-show="!loading &amp;&amp; responseText &amp;&amp; currentTier === 'analysis'">The model&rsquo;s own reading &mdash; not cited scholarship.</p>
       </div>
     </aside>
   </div>
@@ -336,13 +337,15 @@ _PAGE_TEMPLATE = """<!doctype html>
           this.currentTier = tier;
           this.errorText = '';
           this.responseText = '';
-          if (tier !== 'explain') {
+          const endpoints = { explain: '/explain/explain', analysis: '/explain/analysis' };
+          const endpoint = endpoints[tier];
+          if (!endpoint) {
             this.errorText = 'This tier is coming soon.';
             return;
           }
           this.loading = true;
           try {
-            const resp = await fetch('/explain/explain', {
+            const resp = await fetch(endpoint, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({

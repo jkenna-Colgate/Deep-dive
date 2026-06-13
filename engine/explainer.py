@@ -67,15 +67,19 @@ _TIER_INSTRUCTIONS = {
 }
 
 
+def _attribution(title: str, author: Optional[str], year: Optional[str]) -> str:
+    attribution = title
+    if author:
+        attribution += f" by {author}"
+    if year:
+        attribution += f" ({year})"
+    return attribution
+
+
 def _system_prompt(tier: Tier, cw: ContextWindow) -> str:
-    attribution = cw.title
-    if cw.author:
-        attribution += f" by {cw.author}"
-    if cw.year:
-        attribution += f" ({cw.year})"
     lines = [
         "You are a reading companion helping a reader understand a passage from "
-        f"{attribution}.",
+        f"{_attribution(cw.title, cw.author, cw.year)}.",
         _TIER_INSTRUCTIONS[tier],
     ]
     if cw.chapter_summary:
@@ -107,6 +111,38 @@ async def explain(
         max_tokens=MAX_TOKENS,
         system=_system_prompt(tier, context_window),
         messages=messages,
+    )
+
+    text = next(
+        (block.text for block in response.content if block.type == "text"), ""
+    )
+    return text, _total_tokens(response.usage)
+
+
+async def summarize_chapter(
+    chapter_text: str,
+    title: str,
+    author: Optional[str] = None,
+    year: Optional[str] = None,
+) -> tuple[str, int]:
+    """Summarise a whole chapter; return ``(summary_text, tokens_used)``.
+
+    The Analysis tier feeds this cached summary back as context. Generating it is
+    a model call, so it lives behind this seam and its tokens are charged to the
+    monthly budget by the caller.
+    """
+    system = (
+        "You are summarising a chapter from "
+        f"{_attribution(title, author, year)} to serve as reference context for "
+        "analysing passages within it. Write a concise summary (a few sentences) "
+        "capturing the chapter's main ideas, arguments, and movement."
+    )
+
+    response = await _client().messages.create(
+        model=MODEL,
+        max_tokens=MAX_TOKENS,
+        system=system,
+        messages=[{"role": "user", "content": chapter_text}],
     )
 
     text = next(
