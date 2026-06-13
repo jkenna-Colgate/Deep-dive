@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI
 from config import Settings
 from database import init_db
@@ -7,6 +8,11 @@ from reader.library import router as library_router
 from reader.reading import router as reading_router
 from reader.explain import router as explain_router
 from reader.pwa import router as pwa_router
+
+# Load .env into the process environment before Settings.from_env() reads it at
+# startup. No-op in production (Fly/Render inject real env vars; override=False
+# leaves those untouched).
+load_dotenv(override=False)
 
 
 @asynccontextmanager
