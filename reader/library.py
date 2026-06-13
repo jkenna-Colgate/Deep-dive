@@ -1,13 +1,44 @@
 import os
 import shutil
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from pydantic import BaseModel
 
 from auth import require_session
 from database import get_db
 from ingestion.epub import parse_epub
+from ingestion.fetch import FetchError, download_epub
 
 router = APIRouter(prefix="/library", tags=["library"])
+
+
+def _ingest_saved_epub(dest: str, settings) -> dict:
+    """Parse an EPUB already saved at ``dest`` and record it. Shared by both adapters.
+
+    On parse failure the file is removed and a 400 raised, so a corrupt upload or
+    download never lingers on the volume.
+    """
+    try:
+        info = parse_epub(dest)
+    except Exception as exc:
+        if os.path.exists(dest):
+            os.unlink(dest)
+        raise HTTPException(status_code=400, detail=f"Failed to parse EPUB: {exc}")
+
+    with get_db(settings.db_path) as conn:
+        cur = conn.execute(
+            "INSERT INTO books (title, author, year, file_path) VALUES (?, ?, ?, ?)",
+            (info.title, info.author, info.year, dest),
+        )
+        book_id = cur.lastrowid
+        for ch in info.chapters:
+            conn.execute(
+                "INSERT INTO chapters (book_id, idx, spine_id, title) VALUES (?, ?, ?, ?)",
+                (book_id, ch.idx, ch.spine_id, ch.title),
+            )
+
+    return {"book_id": book_id, "title": info.title, "chapters": len(info.chapters)}
 
 
 @router.post("/import", status_code=201)
@@ -26,25 +57,33 @@ async def import_epub(
     with open(dest, "wb") as fh:
         shutil.copyfileobj(file.file, fh)
 
+    return _ingest_saved_epub(dest, settings)
+
+
+class ImportUrlRequest(BaseModel):
+    url: str
+
+
+@router.post("/import-url", status_code=201)
+async def import_epub_url(
+    payload: ImportUrlRequest,
+    request: Request,
+    _token: str = Depends(require_session),
+):
+    settings = request.app.state.settings
+    os.makedirs(settings.books_dir, exist_ok=True)
+
+    filename = os.path.basename(urlparse(payload.url).path) or "book.epub"
+    dest = os.path.join(settings.books_dir, filename)
+
     try:
-        info = parse_epub(dest)
-    except Exception as exc:
-        os.unlink(dest)
-        raise HTTPException(status_code=400, detail=f"Failed to parse EPUB: {exc}")
+        await download_epub(payload.url, dest)
+    except FetchError as exc:
+        if os.path.exists(dest):
+            os.unlink(dest)
+        raise HTTPException(status_code=400, detail=str(exc))
 
-    with get_db(settings.db_path) as conn:
-        cur = conn.execute(
-            "INSERT INTO books (title, author, year, file_path) VALUES (?, ?, ?, ?)",
-            (info.title, info.author, info.year, dest),
-        )
-        book_id = cur.lastrowid
-        for ch in info.chapters:
-            conn.execute(
-                "INSERT INTO chapters (book_id, idx, spine_id, title) VALUES (?, ?, ?, ?)",
-                (book_id, ch.idx, ch.spine_id, ch.title),
-            )
-
-    return {"book_id": book_id, "title": info.title, "chapters": len(info.chapters)}
+    return _ingest_saved_epub(dest, settings)
 
 
 @router.get("")

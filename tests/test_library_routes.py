@@ -150,6 +150,74 @@ def test_import_requires_auth(client):
 
 
 # ---------------------------------------------------------------------------
+# POST /library/import-url
+# ---------------------------------------------------------------------------
+
+def test_import_url_imports_book(authed_client, monkeypatch):
+    epub_bytes = make_epub_bytes(title="Pride and Prejudice", author="Austen")
+
+    async def fake_download(url, dest, timeout=30.0):
+        with open(dest, "wb") as fh:
+            fh.write(epub_bytes)
+
+    monkeypatch.setattr("reader.library.download_epub", fake_download)
+
+    response = authed_client.post(
+        "/library/import-url",
+        json={"url": "https://example.com/pride.epub"},
+    )
+    assert response.status_code == 201
+    data = response.json()
+    assert data["title"] == "Pride and Prejudice"
+    # Imported book must appear in the library and be readable.
+    book_id = data["book_id"]
+    book = authed_client.get(f"/library/{book_id}").json()
+    assert book["title"] == "Pride and Prejudice"
+    assert len(book["chapters"]) >= 1
+
+
+def test_import_url_non_epub_returns_400(authed_client):
+    response = authed_client.post(
+        "/library/import-url",
+        json={"url": "https://example.com/document.pdf"},
+    )
+    assert response.status_code == 400
+
+
+def test_import_url_http_rejected(authed_client):
+    response = authed_client.post(
+        "/library/import-url",
+        json={"url": "http://example.com/book.epub"},
+    )
+    assert response.status_code == 400
+
+
+def test_import_url_timeout_returns_error(authed_client, monkeypatch):
+    import httpx
+    from ingestion.fetch import FetchError
+
+    async def fake_download(url, dest, timeout=30.0):
+        raise FetchError("download timed out after 30s")
+
+    monkeypatch.setattr("reader.library.download_epub", fake_download)
+
+    response = authed_client.post(
+        "/library/import-url",
+        json={"url": "https://slow.example.com/book.epub"},
+    )
+    assert response.status_code == 400
+    assert "tim" in response.json()["detail"].lower()
+
+
+def test_import_url_requires_auth(client):
+    response = client.post(
+        "/library/import-url",
+        json={"url": "https://example.com/book.epub"},
+    )
+    assert response.status_code == 401
+
+
+# ---------------------------------------------------------------------------
 # GET /library
 # ---------------------------------------------------------------------------
 
