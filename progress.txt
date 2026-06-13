@@ -1,0 +1,58 @@
+## Issue #1 — Project scaffold (commit 625417c) DONE
+PRD ref: Implementation Decisions > Architecture, Backend, Deployment
+
+Decisions:
+- pyproject.toml over requirements.txt (user pref)
+- packages at project root (ingestion/, engine/, reader/) not nested under backend/; "top-level" per issue
+- Python 3.3+ namespace packages work without __init__.py — directories alone are importable; no __init__.py created
+- Settings.from_env() hard-fails on missing APP_PASSPHRASE at startup, not at import time; stored in app.state.settings
+- init_db() takes explicit db_path param for testability; no global state
+- tables_in() test helper filters sqlite_% to exclude sqlite_sequence (auto-created by SQLite AUTOINCREMENT)
+- fly.toml mounts persistent volume at /app/data; render.yaml committed but inert as fallback
+
+Files: main.py, database.py, config.py, Dockerfile, fly.toml, render.yaml, pyproject.toml, .gitignore, .env.example, tests/conftest.py, tests/test_health.py, tests/test_database.py, tests/test_config.py, tests/test_packages.py
+
+Notes:
+- starlette deprecation warning: "install httpx2 instead" — cosmetic only, tests pass; address when httpx2 is stable
+- No __init__.py in tests/ — pytest discovers via testpaths config
+- Next: Issue #2 — passphrase auth & session (bcrypt hash, httpOnly cookie, sessions table, require_auth dependency)
+
+## Issue #2 — Passphrase auth & session (commit df4f891) DONE
+PRD ref: Implementation Decisions > Auth
+
+Decisions:
+- APP_PASSPHRASE renamed to APP_PASSPHRASE_HASH; env var stores pre-generated bcrypt hash (never plaintext)
+- bcrypt.gensalt(rounds=4) in tests for speed; production uses default rounds=12
+- auth.py at project root (not in reader/); auth is cross-cutting, not reader-layer
+- require_session is a plain async function (not a class); used as Depends() on protected routes
+- /health stays unprotected (Fly.io liveness check); /login and /auth/* are public; / is protected placeholder
+- Cookie: HttpOnly, SameSite=lax, Max-Age=1yr; Secure flag omitted in dev (no HTTPS in test env)
+- Login HTML served inline as string constant — no Jinja2/templates dir for a single page
+- authed_client fixture in conftest calls /auth/login before yielding; tests that need auth use this fixture
+- VALID_PASSPHRASE constant in conftest; imported in test_auth.py to avoid magic strings
+
+Files: auth.py (new), main.py, config.py, pyproject.toml, tests/conftest.py, tests/test_auth.py (new), tests/test_config.py
+
+Notes:
+- 21 tests, all passing
+- Next: Issue #3 — EPUB ingestion (file upload)
+
+## Issue #3 — EPUB ingestion — file upload DONE
+PRD ref: Implementation Decisions > Backend (ingestion), Architecture (three-layer)
+
+Decisions:
+- ingestion/epub.py at package root (namespace pkg, no __init__.py); returns BookInfo/ChapterInfo dataclasses
+- year extracted via split("-")[0] to handle both "1900" and "1900-01-01" date formats
+- Chapter title read from first h1/h2/h3 or <title> in chapter HTML via BeautifulSoup
+- reader/library.py holds FastAPI router; imports ingestion layer — engine/reader never import ingestion (enforced by architecture)
+- file saved to settings.books_dir (persistent volume path) before parsing; unlinked on parse failure
+- 400 returned for non-.epub extension (content-type not checked — filename is sufficient gate for v1)
+- All library routes require session auth via Depends(require_session)
+- EPUB fixture built programmatically with zipfile in tests; no real .epub file committed
+
+Files: ingestion/epub.py (new), reader/library.py (new), main.py (router wired), tests/test_ingestion_epub.py (new), tests/test_library_routes.py (new)
+
+Notes:
+- 39 tests, all passing (18 new)
+- ebooklib emits warnings about missing NCX; options={"ignore_ncx": True} suppresses them
+- Next: Issue #4 — Browser reader (dark theme, navigation, position persistence)
