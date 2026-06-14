@@ -13,3 +13,6 @@ dist/
 .vscode/
 ralph-once.ps1
 *local-command-caveat*
+*.log
+progress.txt
+handoff.txt
