@@ -1,6 +1,4 @@
 import asyncio
-import types
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -8,30 +6,34 @@ from engine import explainer
 from engine.context import ContextWindow
 
 
-def _fake_usage(input_tokens=120, output_tokens=80,
-                cache_creation_input_tokens=0, cache_read_input_tokens=0):
-    return types.SimpleNamespace(
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cache_creation_input_tokens=cache_creation_input_tokens,
-        cache_read_input_tokens=cache_read_input_tokens,
-    )
+class FakeProvider:
+    """Records the neutral call and returns a canned ``(text, tokens)``.
 
+    Lets us test prompt-building independent of any SDK — the explainer is now
+    provider-agnostic, so these tests assert on what it hands the provider.
+    """
 
-def _fake_response(text="An explanation of the passage.", usage=None):
-    block = types.SimpleNamespace(type="text", text=text)
-    return types.SimpleNamespace(content=[block], usage=usage or _fake_usage())
+    def __init__(self, text="An explanation of the passage.", tokens=200):
+        self.text = text
+        self.tokens = tokens
+        self.calls: list[dict] = []
+
+    async def complete(self, *, system, messages, max_tokens):
+        self.calls.append(
+            {"system": system, "messages": messages, "max_tokens": max_tokens}
+        )
+        return self.text, self.tokens
+
+    @property
+    def last(self) -> dict:
+        return self.calls[-1]
 
 
 @pytest.fixture
-def captured_create(monkeypatch):
-    """Patch the Anthropic client; capture the kwargs of messages.create."""
-    create = AsyncMock(return_value=_fake_response())
-    fake_client = types.SimpleNamespace(
-        messages=types.SimpleNamespace(create=create)
-    )
-    monkeypatch.setattr(explainer, "_client", lambda: fake_client)
-    return create
+def provider(monkeypatch):
+    fake = FakeProvider()
+    monkeypatch.setattr(explainer, "_provider", lambda: fake)
+    return fake
 
 
 CW = ContextWindow(
@@ -43,52 +45,30 @@ CW = ContextWindow(
 )
 
 
-def test_explain_returns_text_and_token_count(captured_create):
+def test_explain_returns_provider_text_and_token_count(provider):
     text, tokens = asyncio.run(explainer.explain("explain", CW.selection, CW))
 
     assert text == "An explanation of the passage."
-    assert tokens == 200  # 120 input + 80 output
+    assert tokens == 200
 
 
-def test_explain_token_count_includes_cache_tokens(captured_create):
-    captured_create.return_value = _fake_response(
-        usage=_fake_usage(input_tokens=100, output_tokens=50,
-                          cache_creation_input_tokens=10, cache_read_input_tokens=5)
-    )
-
-    _text, tokens = asyncio.run(explainer.explain("explain", CW.selection, CW))
-
-    assert tokens == 165
-
-
-def test_explain_sends_selection_and_context_to_model(captured_create):
+def test_explain_sends_selection_and_context_to_provider(provider):
     asyncio.run(explainer.explain("explain", CW.selection, CW))
 
-    kwargs = captured_create.call_args.kwargs
-    sent_parts = []
-    for msg in kwargs["messages"]:
-        content = msg["content"]
-        if isinstance(content, str):
-            sent_parts.append(content)
-        else:
-            sent_parts.extend(
-                block["text"] if isinstance(block, dict) else str(block)
-                for block in content
-            )
-    sent = " ".join(sent_parts)
+    sent = " ".join(m["content"] for m in provider.last["messages"])
     assert "the unexamined life" in sent
     assert "unexamined life is not worth living" in sent
     # book metadata travels in the system prompt
-    assert "Apology" in kwargs["system"]
+    assert "Apology" in provider.last["system"]
 
 
-def test_explain_targets_the_configured_model(captured_create):
+def test_explain_passes_configured_max_tokens(provider):
     asyncio.run(explainer.explain("explain", CW.selection, CW))
 
-    assert captured_create.call_args.kwargs["model"] == explainer.MODEL
+    assert provider.last["max_tokens"] == explainer.MAX_TOKENS
 
 
-def test_deeper_sends_conversation_history_verbatim(captured_create):
+def test_deeper_sends_conversation_history_verbatim(provider):
     history = [
         {"role": "user", "content": "Why does Socrates accept the verdict?"},
         {"role": "assistant", "content": "Because he holds principle above life."},
@@ -99,24 +79,22 @@ def test_deeper_sends_conversation_history_verbatim(captured_create):
 
     # Deeper is a real dialogue: the history (ending in the reader's question) is
     # the message list as-is — no selection-anchored user turn is appended.
-    assert captured_create.call_args.kwargs["messages"] == history
+    assert provider.last["messages"] == history
 
 
-def test_deeper_anchors_selection_in_system_prompt(captured_create):
+def test_deeper_anchors_selection_in_system_prompt(provider):
     history = [{"role": "user", "content": "Tell me more."}]
 
     asyncio.run(explainer.explain("deeper", CW.selection, CW, history))
 
     # With pure-dialogue messages, the highlighted passage rides in the system
     # prompt so the model stays anchored to what the reader selected.
-    assert "the unexamined life" in captured_create.call_args.kwargs["system"]
+    assert "the unexamined life" in provider.last["system"]
 
 
-def test_summarize_chapter_returns_summary_and_token_count(captured_create):
-    captured_create.return_value = _fake_response(
-        text="The chapter recounts Socrates' defence.",
-        usage=_fake_usage(input_tokens=300, output_tokens=60),
-    )
+def test_summarize_chapter_returns_provider_summary_and_token_count(provider):
+    provider.text = "The chapter recounts Socrates' defence."
+    provider.tokens = 360
 
     summary, tokens = asyncio.run(
         explainer.summarize_chapter(
@@ -131,18 +109,14 @@ def test_summarize_chapter_returns_summary_and_token_count(captured_create):
     assert tokens == 360
 
 
-def test_summarize_chapter_sends_full_chapter_text_to_model(captured_create):
+def test_summarize_chapter_sends_full_chapter_text_to_provider(provider):
     asyncio.run(
         explainer.summarize_chapter(
             "The full chapter text goes here.", "Apology", "Plato", "399"
         )
     )
 
-    kwargs = captured_create.call_args.kwargs
-    sent = " ".join(
-        m["content"] if isinstance(m["content"], str) else str(m["content"])
-        for m in kwargs["messages"]
-    )
+    sent = " ".join(m["content"] for m in provider.last["messages"])
     assert "The full chapter text goes here." in sent
     # book metadata travels in the system prompt
-    assert "Apology" in kwargs["system"]
+    assert "Apology" in provider.last["system"]

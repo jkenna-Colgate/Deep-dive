@@ -1,48 +1,38 @@
-"""The single seam to the Anthropic API.
+"""The single seam to the configured LLM provider.
 
-Every model call in the app lives here. Swapping models, prompts, or providers
-is a change to this file only — nothing upstream knows the engine talks to
-Anthropic. ``explain`` returns ``(response_text, tokens_used)`` so the caller can
-both log the answer and charge the monthly budget.
+Every model call in the app lives here, and the actual provider (Anthropic for
+production, Gemini for free-tier testing) is selected at the boundary by
+``engine.providers``. This module owns the prompt — tiers, system prompt, message
+shaping — and is provider-agnostic: it hands a neutral ``(system, messages,
+max_tokens)`` to the provider and gets back ``(response_text, tokens_used)`` so
+the caller can both log the answer and charge the monthly budget.
 
 The Define tier does NOT pass through here — it's a Merriam-Webster lookup
 (``engine.dictionary``) and is exempt from the token budget.
 """
 
+import os
 from typing import Literal, Optional
 
-import anthropic
-
 from engine.context import ContextWindow
+from engine.providers import LLMProvider, get_provider
 
-# PRD pins the model family to Sonnet; the budget math (~$3/mo worst case) is
-# calibrated to Sonnet pricing. Change this string to swap models.
-MODEL = "claude-sonnet-4-6"
 MAX_TOKENS = 2048
 
 Tier = Literal["explain", "analysis", "deeper"]
 
 
-def _client() -> anthropic.AsyncAnthropic:
-    """Construct the async client (reads ANTHROPIC_API_KEY from the env).
+def _provider() -> LLMProvider:
+    """Build the configured provider from the environment.
 
-    Indirection kept deliberately small so tests can patch it without touching
-    the SDK or the environment.
+    ``LLM_PROVIDER`` selects the backend (default ``anthropic`` for production;
+    a local ``.env`` sets ``gemini`` for testing) and ``LLM_MODEL`` optionally
+    overrides the provider's default model. Kept as a small indirection so tests
+    can patch it with a fake provider.
     """
-    return anthropic.AsyncAnthropic()
-
-
-def _total_tokens(usage) -> int:
-    """Sum every token the response was billed for.
-
-    The SDK ``usage`` object has no ``total_tokens`` field (despite the PRD's
-    shorthand) — it reports input/output and cache reads/writes separately.
-    """
-    return (
-        getattr(usage, "input_tokens", 0)
-        + getattr(usage, "output_tokens", 0)
-        + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
-        + (getattr(usage, "cache_read_input_tokens", 0) or 0)
+    return get_provider(
+        os.environ.get("LLM_PROVIDER", "anthropic"),
+        os.environ.get("LLM_MODEL", "").strip() or None,
     )
 
 
@@ -116,17 +106,11 @@ async def explain(
             {"role": "user", "content": _user_message(selection, context_window)}
         )
 
-    response = await _client().messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
+    return await _provider().complete(
         system=_system_prompt(tier, context_window),
         messages=messages,
+        max_tokens=MAX_TOKENS,
     )
-
-    text = next(
-        (block.text for block in response.content if block.type == "text"), ""
-    )
-    return text, _total_tokens(response.usage)
 
 
 async def summarize_chapter(
@@ -148,14 +132,8 @@ async def summarize_chapter(
         "capturing the chapter's main ideas, arguments, and movement."
     )
 
-    response = await _client().messages.create(
-        model=MODEL,
-        max_tokens=MAX_TOKENS,
+    return await _provider().complete(
         system=system,
         messages=[{"role": "user", "content": chapter_text}],
+        max_tokens=MAX_TOKENS,
     )
-
-    text = next(
-        (block.text for block in response.content if block.type == "text"), ""
-    )
-    return text, _total_tokens(response.usage)
